@@ -1,2 +1,5 @@
-/target
+target/
+build/
+.wrangler/
+node_modules/
 *.jsonl

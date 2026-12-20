@@ -1,24 +1,43 @@
-# VaultEngine
+﻿# VaultEngine — Financial Ledger & Fraud Detection Engine (Rust)
 
-A thread-safe, concurrent financial transaction ledger and fraud detection engine built in Rust. Designed to demonstrate core backend and systems engineering principles including exact integer arithmetic, idempotency, lock-based concurrency, and crash recovery via a Write-Ahead Log (WAL).
+A financial ledger written in Rust, structured as a monorepo with two deployment architectures sharing identical accounting and fraud-prevention invariants.
 
-## Key Features
+**Live Interactive Demo (Cloudflare Workers + WebAssembly):** https://vault-engine-worker.vaultengine.workers.dev
 
-- **Zero Floating-Point Precision Errors:** All monetary values are stored and processed in integer cents (`i64`) rather than `f64`, eliminating binary rounding inaccuracies.
-- **Idempotency Guarantees:** Every transaction requires a unique idempotency key (`id`), preventing duplicate processing or double-spending during network retries.
-- **Thread-Safe Concurrency:** Uses `Arc<RwLock<LedgerState>>` to allow concurrent read access for balance queries while enforcing strict mutual exclusion for state-mutating writes.
-- **Crash Recovery (Write-Ahead Log):** Committed transactions are appended to a JSON Lines (`ledger_wal.jsonl`) file and flushed to disk. On startup, the engine replays the log to deterministically reconstruct account states.
-- **Rule-Based Fraud Detection:** Validates incoming transactions against configurable single-transaction thresholds before mutating balances.
-- **Strongly Typed Error Handling:** Uses `thiserror` for clear, domain-specific error variants (`InsufficientFunds`, `DuplicateTransaction`, `FraudDetected`, etc.).
+## Core Financial Invariants
+* **Zero Floating-Point Errors:** Balances and transfers use signed 64-bit integer cents (`i64`) with overflow protection.
+* **Idempotency Enforcement:** Every transaction requires a unique idempotency key; duplicate retries are rejected to prevent double-spending.
+* **Rule-Based Fraud Guard:** Blocks transactions breaching configured risk thresholds (`$10,000.00` single-transaction limit) before ledger state mutates.
+* **Typed Domain Errors:** Distinct error variants map to deterministic handling (and semantic HTTP status codes `400`, `403`, `404`, `409` on the edge API).
 
-## Project Structure
+## Repository Architecture
 
-```text
-vault_engine/
-├── Cargo.toml        # Project metadata and dependencies
-└── src/
-    ├── main.rs       # Entry point and multi-threaded transfer simulation
-    ├── engine.rs     # Core ledger state, concurrency control, and unit tests
-    ├── error.rs      # Custom domain error definitions
-    ├── models.rs     # Account and Transaction data structures
-    └── storage.rs    # Append-only Write-Ahead Log (WAL) persistence
+| Module | Runtime | Concurrency & Persistence | Purpose |
+| :--- | :--- | :--- | :--- |
+| [`cli-ledger/`](./cli-ledger) | Native Rust Binary | `std::thread`, `Arc<RwLock<T>>`, append-only disk Write-Ahead Log (`WAL`) | Multithreaded simulation & crash recovery |
+| [`cloudflare-worker/`](./cloudflare-worker) | Rust compiled to WebAssembly (`wasm32`) | Serverless HTTP REST API + Cloudflare Workers KV + embedded web dashboard | Live publicly testable edge deployment |
+
+> **Production Consistency Note:** The live demo uses Cloudflare Workers KV for zero-cost global persistence. Because KV is eventually consistent, a high-concurrency production deployment on Cloudflare would serialize ledger mutations through a strongly consistent **Cloudflare Durable Object**.
+
+## Running Locally
+
+### 1. Native Multithreaded CLI Engine
+```bash
+cd cli-ledger
+cargo test
+cargo run
+```
+
+### 2. Cloudflare Workers Edge API (WebAssembly)
+```bash
+cd cloudflare-worker
+cargo test
+npx wrangler dev
+```
+
+## Edge API Endpoints
+* `GET /` — Interactive web dashboard for testing transfers, idempotency retries, and fraud blocking
+* `GET /api/state` — Returns all accounts and the append-only audit log
+* `POST /api/accounts` — Creates a new account (`{ "id": "ACC-CHARLIE", "owner": "Charlie" }`)
+* `POST /api/transactions` — Executes a `deposit`, `withdrawal`, or `transfer` in integer cents
+* `POST /api/reset` — Resets the demo ledger to its seeded state

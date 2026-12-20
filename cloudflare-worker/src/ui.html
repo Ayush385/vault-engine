@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VaultEngine Edge — Rust Financial Ledger</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8;
+      --ok: #22c55e; --err: #ef4444; --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--bg); color: var(--text); }
+    .wrap { max-width: 1000px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 1.6rem; }
+    .badge { background: #0c4a6e; color: var(--accent); padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    h2 { margin: 0 0 12px; font-size: 1.05rem; color: var(--accent); }
+    label { display: block; font-size: 0.82rem; color: var(--muted); margin: 8px 0 4px; }
+    input, select { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+    button { margin-top: 12px; padding: 9px 14px; border: none; border-radius: 6px; background: var(--accent); color: #0f172a; font-weight: 700; cursor: pointer; }
+    button:hover { opacity: 0.9; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn-warn { background: var(--warn); }
+    .btn-err { background: var(--err); color: white; }
+    .btn-muted { background: var(--border); color: var(--text); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, monospace; }
+    #output { background: #020617; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-size: 0.82rem; white-space: pre-wrap; max-height: 220px; overflow-y: auto; }
+    .status-ok { color: var(--ok); }
+    .status-err { color: var(--err); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>VaultEngine Edge</h1>
+        <div style="color: var(--muted); font-size: 0.9rem;">Rust + WebAssembly Financial Ledger &amp; Fraud Engine on Cloudflare Workers KV</div>
+      </div>
+      <span class="badge">Integer Cents (i64) &bull; Idempotent &bull; Fraud Guard</span>
+    </header>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <h2>One-Click Engineering Demos</h2>
+      <div class="btn-row">
+        <button class="btn-warn" onclick="demoIdempotency()">Test Idempotency (Double-Spend Block)</button>
+        <button class="btn-err" onclick="demoFraud()">Test Fraud Guard ($15,000 Limit Breach)</button>
+        <button class="btn-muted" onclick="resetLedger()">Reset Demo Ledger</button>
+      </div>
+      <div style="margin-top: 12px;" id="output" class="mono">Ready. Click a demo button or submit a transaction below.</div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Accounts</h2>
+        <table>
+          <thead><tr><th>ID</th><th>Owner</th><th>Balance</th></tr></thead>
+          <tbody id="accountsBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Create Account</h2>
+        <label>Account ID</label>
+        <input id="newAccId" placeholder="e.g. ACC-CHARLIE" />
+        <label>Owner Name</label>
+        <input id="newAccOwner" placeholder="e.g. Charlie" />
+        <button onclick="createAccount()">Create Account</button>
+      </div>
+
+      <div class="card">
+        <h2>Execute Transaction</h2>
+        <label>Type</label>
+        <select id="txType" onchange="toggleFields()">
+          <option value="transfer">Transfer</option>
+          <option value="deposit">Deposit</option>
+          <option value="withdrawal">Withdrawal</option>
+        </select>
+        <div id="fromWrap">
+          <label>From Account ID</label>
+          <input id="txFrom" value="ACC-ALICE" />
+        </div>
+        <div id="toWrap">
+          <label>To Account ID</label>
+          <input id="txTo" value="ACC-BOB" />
+        </div>
+        <label>Amount (USD — converted to integer cents)</label>
+        <input id="txAmount" type="number" step="0.01" value="25.50" />
+        <label>Idempotency Key (reusing same key blocks duplicates)</label>
+        <input id="txId" />
+        <button onclick="submitTx()">Submit Transaction</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Append-Only Transaction Audit Log</h2>
+      <table>
+        <thead><tr><th>#</th><th>Idempotency Key</th><th>Details</th><th>Amount</th></tr></thead>
+        <tbody id="logBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const fmt = (cents) => "$" + (cents / 100).toFixed(2);
+    const randKey = () => "TX-" + Math.random().toString(36).substring(2, 10).toUpperCase();
+
+    function logMsg(title, status, data) {
+      const el = document.getElementById("output");
+      const cls = status >= 200 && status < 300 ? "status-ok" : "status-err";
+      el.innerHTML = `<span class="${cls}">[HTTP ${status}] ${title}</span>\n` + JSON.stringify(data, null, 2);
+    }
+
+    function toggleFields() {
+      const t = document.getElementById("txType").value;
+      document.getElementById("fromWrap").style.display = t === "deposit" ? "none" : "block";
+      document.getElementById("toWrap").style.display = t === "withdrawal" ? "none" : "block";
+    }
+
+    async function refresh() {
+      const res = await fetch("/api/state");
+      const state = await res.json();
+      const accRows = Object.values(state.accounts)
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map(a => `<tr><td class="mono">${a.id}</td><td>${a.owner}</td><td class="mono">${fmt(a.balance_cents)}</td></tr>`)
+        .join("");
+      document.getElementById("accountsBody").innerHTML = accRows;
+
+      const logRows = [...state.audit_log].reverse().map(entry => {
+        let desc = entry.kind.type.toUpperCase();
+        if (entry.kind.from && entry.kind.to) desc += `: ${entry.kind.from} -> ${entry.kind.to}`;
+        else if (entry.kind.to) desc += `: -> ${entry.kind.to}`;
+        else if (entry.kind.from) desc += `: ${entry.kind.from} ->`;
+        return `<tr><td>${entry.seq}</td><td class="mono">${entry.tx_id}</td><td>${desc}</td><td class="mono">${fmt(entry.amount_cents)}</td></tr>`;
+      }).join("");
+      document.getElementById("logBody").innerHTML = logRows;
+    }
+
+    async function createAccount() {
+      const id = document.getElementById("newAccId").value;
+      const owner = document.getElementById("newAccOwner").value;
+      const res = await fetch("/api/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, owner })
+      });
+      logMsg("POST /api/accounts", res.status, await res.json());
+      await refresh();
+    }
+
+    async function submitTx() {
+      const tx_type = document.getElementById("txType").value;
+      const amount_cents = Math.round(parseFloat(document.getElementById("txAmount").value || "0") * 100);
+      const id = document.getElementById("txId").value || randKey();
+      const payload = {
+        id,
+        tx_type,
+        from: tx_type === "deposit" ? null : document.getElementById("txFrom").value,
+        to: tx_type === "withdrawal" ? null : document.getElementById("txTo").value,
+        amount_cents
+      };
+      const res = await fetch("/api/transactions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      logMsg("POST /api/transactions", res.status, await res.json());
+      document.getElementById("txId").value = randKey();
+      await refresh();
+    }
+
+    async function demoIdempotency() {
+      const key = "IDEM-DEMO-" + Math.floor(Math.random() * 10000);
+      const payload = { id: key, tx_type: "transfer", from: "ACC-ALICE", to: "ACC-BOB", amount_cents: 1000 };
+      const r1 = await fetch("/api/transactions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const d1 = await r1.json();
+      const r2 = await fetch("/api/transactions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const d2 = await r2.json();
+      logMsg("Idempotency Retry Test (2 identical requests)", r2.status, { first_attempt: { status: r1.status, body: d1 }, second_attempt_retry: { status: r2.status, body: d2 } });
+      await refresh();
+    }
+
+    async function demoFraud() {
+      const payload = { id: randKey(), tx_type: "deposit", to: "ACC-BOB", amount_cents: 1500000 };
+      const res = await fetch("/api/transactions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      logMsg("Fraud Detection Test ($15,000.00)", res.status, await res.json());
+      await refresh();
+    }
+
+    async function resetLedger() {
+      const res = await fetch("/api/reset", { method: "POST" });
+      logMsg("POST /api/reset", res.status, await res.json());
+      await refresh();
+    }
+
+    document.getElementById("txId").value = randKey();
+    toggleFields();
+    refresh();
+  </script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+name = "vault-engine-worker"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-12-01"
+[[kv_namespaces]]
+binding = "LEDGER_KV"
+id = "5040be562e1544a5b3ef1adaa1dd5258"
+[build]
+command = "worker-build --release --no-opt"
